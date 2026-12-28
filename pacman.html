@@ -172,7 +172,7 @@
     for(let i=0;i<nGhosts;i++){
       const sp=nearestFloor(spawns[i%spawns.length][0], spawns[i%spawns.length][1]);
       const cc=cellCenter(sp.c,sp.r);
-      ghosts.push({ c:sp.c, r:sp.r, x:cc.x, y:cc.y, dir:{x:0,y:-1}, speed:62+level*8, target:{c:sp.c,r:sp.r}, respawn:0, isBoss:false });
+      ghosts.push({ id:i, c:sp.c, r:sp.r, x:cc.x, y:cc.y, dir:{x:0,y:-1}, speed:62+level*8, target:{c:sp.c,r:sp.r}, respawn:0, isBoss:false, spawnC:sp.c, spawnR:sp.r });
     }
     frightened=0; frightenedFlash=0; deathTimer=0;
     if(!keepScore){ /* score kept */ }
@@ -189,11 +189,11 @@
   function localY(clientY){ const r=canvas.getBoundingClientRect(); return Math.max(0,Math.min(LH,(clientY-r.top)/r.height*H - SCREEN.y)); }
   window.addEventListener('keydown', e=>{
     const k=e.key.toLowerCase();
-    if(k==='arrowleft'||k==='a') setDir(-1,0);
-    else if(k==='arrowright'||k==='d') setDir(1,0);
-    else if(k==='arrowup'||k==='w') setDir(0,-1);
-    else if(k==='arrowdown'||k==='s') setDir(0,1);
-    else if(k===' '||k==='enter') startOrRestart();
+    if(k==='arrowleft'||k==='a'){ startOrRestart(); setDir(-1,0); }
+    else if(k==='arrowright'||k==='d'){ startOrRestart(); setDir(1,0); }
+    else if(k==='arrowup'||k==='w'){ startOrRestart(); setDir(0,-1); }
+    else if(k==='arrowdown'||k==='s'){ startOrRestart(); setDir(0,1); }
+    else if(k===' '||k==='enter'){ startOrRestart(); }
     else if(k==='m') muted=!muted;
   });
   window.addEventListener('keyup', ()=>{});
@@ -290,7 +290,7 @@
       if(dd<16){
         if(frightened>0){
           score+=200; addParticles(g.x,g.y,INK,20); Sfx.powerEat();
-          g.respawn=1.2; g.c=Math.floor(COLS/2); g.r=Math.floor(ROWS*0.7);
+          g.respawn=1.2; g.c=g.spawnC; g.r=g.spawnR;
           const cc2=cellCenter(g.c,g.r); g.x=cc2.x; g.y=cc2.y;
         } else {
           // потеря жизни
