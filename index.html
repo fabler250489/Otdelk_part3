@@ -3,87 +3,72 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>Отдел «К» — стройка</title>
+<title>Отдел «К» — Электроника</title>
 <link rel="icon" href="logo.jpeg" />
 <style>
   html, body {
     margin: 0; padding: 0; height: 100%;
-    background: #1b1d22;
-    font-family: "Segoe UI", Roboto, Arial, sans-serif;
+    background: #2a2a26;
+    font-family: "Courier New", monospace;
     overflow: hidden;
     -webkit-tap-highlight-color: transparent;
   }
-  #wrap {
-    width: 100%; height: 100%;
-    display: flex; align-items: center; justify-content: center;
-  }
-  #game {
-    background: #aee0ff;
-    max-width: 100%; max-height: 100%;
-    box-shadow: 0 0 40px rgba(0,0,0,0.6);
-    border-radius: 10px;
-    touch-action: none;
-  }
-  #hint {
-    position: fixed; bottom: 8px; left: 0; right: 0;
-    text-align: center; color: #c9c9c9; font-size: 12px;
-    pointer-events: none;
-  }
+  #wrap { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+  #game { background: #f2c200; max-width: 100%; max-height: 100%; border-radius: 14px; box-shadow: 0 10px 50px rgba(0,0,0,0.7); touch-action: none; }
+  #hint { position: fixed; bottom: 6px; left: 0; right: 0; text-align: center; color: #b9b39a; font-size: 11px; pointer-events: none; }
 </style>
 </head>
 <body>
-  <div id="wrap">
-    <canvas id="game"></canvas>
-  </div>
-  <div id="hint">← → / A D · тап или свайп · M — звук</div>
+  <div id="wrap"><canvas id="game"></canvas></div>
+  <div id="hint">◀ ▶ / A D · тап или свайп · M — звук</div>
 
 <script>
 (() => {
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
 
-  // Логическое разрешение (портрет, мобильно-дружественное)
+  // ---- Размеры и «железо» Электроники ----
   const W = 450, H = 800;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = W * dpr;
-  canvas.height = H * dpr;
+  canvas.width = W * dpr; canvas.height = H * dpr;
   ctx.scale(dpr, dpr);
 
-  // Логотип (IMG_2678)
-  const logoImg = new Image();
-  logoImg.src = 'logo.jpeg';
-  let logoReady = false;
-  logoImg.onload = () => { logoReady = true; };
-  logoImg.onerror = () => { logoReady = false; };
-  function drawLogo(cx, top, maxW, maxH) {
-    if (!logoReady) return false;
-    const ar = logoImg.width / logoImg.height;
-    let w = maxW, h = maxW / ar;
-    if (h > maxH) { h = maxH; w = maxH * ar; }
-    ctx.drawImage(logoImg, cx - w/2, top, w, h);
-    return true;
-  }
+  const CASE = '#f2c200', CASE_D = '#bd9200', LCD = '#d9c64a', INK = '#16140a';
+  const BEZEL = { x: 10, y: 66, w: 430, h: 668 };
+  const SCREEN = { x: 24, y: 78, w: 402, h: 644 };
+  const LW = SCREEN.w, LH = SCREEN.h;
 
-  // --- Игровые константы ---
-  const GROUND_Y = H - 60;
-  const CATCH_Y = GROUND_Y - 8;     // верх корзины
-  const CATCH_H = 34;               // высота корзины
-  const BASKET_HALF = 34;           // полуширина захвата
+  // Игровые координаты (внутри экрана)
+  const GY = LH - 48;            // линия земли / ноги строителя
+  const CATCH_Y = GY - 8, CATCH_H = 34, BASKET_HALF = 34;
+  const WORKER_Y = 74, BOSS_Y = 58;
 
+  // ---- Контент ----
   const GOOD_ITEMS = ['🔨','🔧','🧱','🪛','🔩','🪚','⚙️','📐','💡','🪣'];
-  const BAD_ITEM = '💸';            // штраф — ловить НЕЛЬЗЯ
+  const BAD_ITEM = '💸';
+  const REWARDS = [
+    { lvl: 3,  name: '-25% НА РАБОТЫ' },
+    { lvl: 6,  name: 'СКИДКА НА МАТЕРИАЛЫ «БАЗЫ»' },
+    { lvl: 10, name: 'ДИЗАЙН-ПРОЕКТ + ВИЗУАЛ В ПОДАРОК' }
+  ];
+  const BASE_LIST = 'БАЗА: ламинат, плитка, краска, обои, сантехника…';
 
-  // --- Состояние ---
-  let state = 'start';   // 'start' | 'playing' | 'over'
+  // ---- Состояние ----
+  let state = 'start';
   let score = 0, lives = 5, level = 1;
   let best = parseInt(localStorage.getItem('otdelK_best') || '0', 10) || 0;
-  let lastTime = 0;
-  let shake = 0;
-  let boss = null;        // активный босс-прораб
-  let bossBanner = 0;     // таймер показа таблички босса
-  let muted = false;
+  let lastTime = 0, shake = 0;
+  let boss = null, bossBanner = 0, prizeBanner = null;
+  let muted = false, awarded = new Set();
 
-  // --- Звук (WebAudio) ---
+  const player = { x: LW/2, speed: 360, moveLeft:false, moveRight:false };
+  let workers = [], drops = [], particles = [];
+
+  const logoImg = new Image(); logoImg.src = 'logo.jpeg';
+  let logoReady = false; logoImg.onload = () => logoReady = true;
+  const itemSprites = {};
+
+  // ---- Звук (WebAudio) ----
   let actx = null;
   function initAudio() {
     if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
@@ -91,473 +76,318 @@
   }
   function tone(freq, dur, type, vol, slideTo) {
     if (muted || !actx) return;
-    const t = actx.currentTime;
-    const o = actx.createOscillator();
-    const g = actx.createGain();
-    o.type = type || 'square';
-    o.frequency.setValueAtTime(freq, t);
+    const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+    o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
     if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
     g.gain.setValueAtTime(vol || 0.12, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(actx.destination);
-    o.start(t); o.stop(t + dur + 0.02);
+    o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur + 0.02);
   }
-  function seq(notes, step, type, vol) {
-    notes.forEach((f, i) => setTimeout(() => tone(f, step * 1.6, type, vol), i * step * 1000));
-  }
+  function seq(notes, step, type, vol) { notes.forEach((f,i)=>setTimeout(()=>tone(f, step*1.6, type, vol), i*step*1000)); }
   const Sfx = {
-    catch() { tone(660, 0.08, 'square', 0.12, 990); },
-    bad()   { tone(150, 0.28, 'sawtooth', 0.18, 70); },
-    miss()  { tone(300, 0.18, 'triangle', 0.12, 120); },
-    level() { seq([523, 659, 784, 1046], 0.07, 'square', 0.12); },
-    boss()  { tone(110, 0.5, 'sawtooth', 0.2, 55); setTimeout(() => tone(82, 0.5, 'sawtooth', 0.2, 55), 200); },
-    hit()   { tone(900, 0.04, 'square', 0.10); },
-    win()   { seq([523, 659, 784, 1046, 1318], 0.09, 'square', 0.14); },
-    over()  { seq([440, 392, 330, 262], 0.16, 'triangle', 0.14); }
+    catch(){ tone(660,0.08,'square',0.12,990); },
+    bad(){ tone(150,0.28,'sawtooth',0.18,70); },
+    miss(){ tone(300,0.18,'triangle',0.12,120); },
+    level(){ seq([523,659,784,1046],0.07,'square',0.12); },
+    boss(){ tone(110,0.5,'sawtooth',0.2,55); setTimeout(()=>tone(82,0.5,'sawtooth',0.2,55),200); },
+    hit(){ tone(900,0.04,'square',0.10); },
+    win(){ seq([523,659,784,1046,1318],0.09,'square',0.14); },
+    over(){ seq([440,392,330,262],0.16,'triangle',0.14); }
   };
 
-  const player = { x: W/2, speed: 360, moveLeft:false, moveRight:false, face:1 };
-  let workers = [];
-  let drops = [];
-  let particles = [];
-
-  function reset() {
-    score = 0; lives = 5; level = 1;
-    player.x = W/2; player.moveLeft = player.moveRight = false;
-    drops = []; particles = [];
-    workers = [
-      makeWorker('uz'), makeWorker('tj'), makeWorker('uz')
-    ];
+  // ---- Утилиты ----
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath(); ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
   }
-
-  function makeWorker(type) {
-    const dir = Math.random() < 0.5 ? 1 : -1;
-    return {
-      type,
-      x: 60 + Math.random() * (W - 120),
-      y: 70,
-      dir,
-      speed: 45 + Math.random() * 25,
-      dropTimer: 0.8 + Math.random() * 1.4
-    };
-  }
-
-  function spawnDrop(x, y) {
-    const bad = Math.random() < 0.12;
-    const icon = bad ? BAD_ITEM : GOOD_ITEMS[(Math.random()*GOOD_ITEMS.length)|0];
-    drops.push({
-      x, y,
-      vy: 165 + level * 16 + Math.random() * 30,
-      icon,
-      bad,
-      r: 16,
-      spin: (Math.random() - 0.5) * 2,
-      rot: 0
-    });
-  }
-
-  function addParticles(x, y, color, n) {
-    for (let i = 0; i < n; i++) {
-      particles.push({
-        x, y,
-        vx: (Math.random()-0.5) * 220,
-        vy: -Math.random() * 220 - 40,
-        life: 0.6 + Math.random()*0.3,
-        color,
-        size: 3 + Math.random()*3
-      });
+  function buildSprites(){
+    const list = GOOD_ITEMS.concat([BAD_ITEM]);
+    for (const ic of list){
+      const c = document.createElement('canvas'); c.width = 40; c.height = 40;
+      const cx = c.getContext('2d'); cx.font = '34px serif'; cx.textAlign='center'; cx.textBaseline='middle';
+      cx.fillText(ic, 20, 21);
+      const out = document.createElement('canvas'); out.width=40; out.height=40;
+      const ox = out.getContext('2d'); ox.filter = 'brightness(0)'; ox.drawImage(c,0,0);
+      itemSprites[ic] = out;
     }
   }
-
-  // --- Ввод ---
-  function startOrRestart() {
-    initAudio();
-    if (state !== 'playing') { reset(); state = 'playing'; lastTime = performance.now(); }
+  let lcdBg;
+  function buildLCD(){
+    lcdBg = document.createElement('canvas'); lcdBg.width = LW; lcdBg.height = LH;
+    const c = lcdBg.getContext('2d');
+    c.fillStyle = LCD; c.fillRect(0,0,LW,LH);
+    c.fillStyle = 'rgba(0,0,0,0.05)';
+    for (let y=0;y<LH;y+=4) for (let x=0;x<LW;x+=4) c.fillRect(x,y,1,1);
+    // леса сверху
+    c.strokeStyle = INK; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(8,42); c.lineTo(LW-8,42); c.stroke();
+    for (let x=14;x<LW-8;x+=22){ c.beginPath(); c.moveTo(x,42); c.lineTo(x,54); c.stroke(); }
+    // земля
+    const g = GY + 18;
+    c.beginPath(); c.moveTo(0,g); c.lineTo(LW,g); c.stroke();
+    c.lineWidth = 1;
+    for (let x=0;x<LW;x+=18){ c.beginPath(); c.moveTo(x,g); c.lineTo(x,g+10); c.stroke(); }
   }
 
-  window.addEventListener('keydown', e => {
-    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') player.moveLeft = true;
-    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') player.moveRight = true;
-    if (e.key === ' ' || e.key === 'Enter') startOrRestart();
-    if (e.key === 'm' || e.key === 'M') muted = !muted;
-  });
-  window.addEventListener('keyup', e => {
-    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') player.moveLeft = false;
-    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') player.moveRight = false;
-  });
-
-  let pointerActive = false, pointerX = 0;
-  function onDown(x) {
-    initAudio();
-    pointerActive = true; pointerX = x; startOrRestart();
+  function reset(){
+    score=0; lives=5; level=1; awarded=new Set(); prizeBanner=null; boss=null; bossBanner=0;
+    player.x=LW/2; player.moveLeft=player.moveRight=false;
+    drops=[]; particles=[];
+    workers=[ makeWorker('uz'), makeWorker('tj'), makeWorker('uz') ];
   }
-  function onMove(x) { if (pointerActive) pointerX = x; }
-  function onUp() { pointerActive = false; }
+  function makeWorker(type){
+    const dir = Math.random()<0.5 ? 1 : -1;
+    return { type, x: 40+Math.random()*(LW-80), y: WORKER_Y, dir,
+             speed: 42+Math.random()*22, dropTimer: 0.8+Math.random()*1.4 };
+  }
+  function spawnDrop(x,y){
+    const bad = Math.random()<0.12;
+    const icon = bad ? BAD_ITEM : GOOD_ITEMS[(Math.random()*GOOD_ITEMS.length)|0];
+    drops.push({ x, y, vy: 165+level*16+Math.random()*30, icon, bad, rot:(Math.random()-0.5)*2 });
+  }
+  function addParticles(x,y,color,n){
+    for (let i=0;i<n;i++) particles.push({ x,y, vx:(Math.random()-0.5)*220, vy:-Math.random()*220-40,
+      life:0.6+Math.random()*0.3, color, size:3+Math.random()*3 });
+  }
 
-  canvas.addEventListener('pointerdown', e => {
-    const rect = canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) / rect.width * W;
-    onDown(x);
+  // ---- Ввод ----
+  function startOrRestart(){ initAudio(); if (state!=='playing'){ reset(); state='playing'; lastTime=performance.now(); } }
+  window.addEventListener('keydown', e=>{
+    if (e.key==='ArrowLeft'||e.key==='a'||e.key==='A') player.moveLeft=true;
+    if (e.key==='ArrowRight'||e.key==='d'||e.key==='D') player.moveRight=true;
+    if (e.key===' '||e.key==='Enter') startOrRestart();
+    if (e.key==='m'||e.key==='M') muted=!muted;
   });
-  canvas.addEventListener('pointermove', e => {
-    const rect = canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) / rect.width * W;
-    onMove(x);
+  window.addEventListener('keyup', e=>{
+    if (e.key==='ArrowLeft'||e.key==='a'||e.key==='A') player.moveLeft=false;
+    if (e.key==='ArrowRight'||e.key==='d'||e.key==='D') player.moveRight=false;
   });
+  let pointerActive=false, pointerX=0;
+  function localX(clientX){ const r=canvas.getBoundingClientRect(); return Math.max(0, Math.min(LW, (clientX-r.left)/r.width*W - SCREEN.x)); }
+  function onDown(cx){ initAudio(); pointerActive=true; pointerX=localX(cx); startOrRestart(); }
+  function onMove(cx){ if (pointerActive) pointerX=localX(cx); }
+  function onUp(){ pointerActive=false; }
+  canvas.addEventListener('pointerdown', e=>onDown(e.clientX));
+  canvas.addEventListener('pointermove', e=>onMove(e.clientX));
   window.addEventListener('pointerup', onUp);
   window.addEventListener('pointercancel', onUp);
 
-  // --- Обновление ---
-  function update(dt) {
-    if (state !== 'playing') return;
+  // ---- Обновление ----
+  function update(dt){
+    if (state!=='playing') return;
+    if (player.moveLeft)  player.x -= player.speed*dt;
+    if (player.moveRight) player.x += player.speed*dt;
+    if (pointerActive){ const d=pointerX-player.x; if (Math.abs(d)>6) player.x += Math.sign(d)*Math.min(Math.abs(d), player.speed*dt); }
+    player.x = Math.max(BASKET_HALF, Math.min(LW-BASKET_HALF, player.x));
 
-    // Движение игрока
-    if (player.moveLeft)  { player.x -= player.speed * dt; player.face = -1; }
-    if (player.moveRight) { player.x += player.speed * dt; player.face = 1; }
-    if (pointerActive) {
-      const d = pointerX - player.x;
-      if (Math.abs(d) > 6) { player.x += Math.sign(d) * Math.min(Math.abs(d), player.speed*dt); player.face = Math.sign(d); }
+    if (boss) updateBoss(dt);
+    else for (const w of workers){
+      w.x += w.dir*w.speed*dt;
+      if (w.x<30){ w.x=30; w.dir=1; } if (w.x>LW-30){ w.x=LW-30; w.dir=-1; }
+      w.dropTimer -= dt;
+      if (w.dropTimer<=0){ spawnDrop(w.x, w.y+24); w.dropTimer=Math.max(0.7,1.6-level*0.05)+Math.random()*1.1; }
     }
-    player.x = Math.max(BASKET_HALF, Math.min(W - BASKET_HALF, player.x));
+    if (bossBanner>0) bossBanner=Math.max(0,bossBanner-dt);
+    if (prizeBanner){ prizeBanner.t-=dt; if (prizeBanner.t<=0) prizeBanner=null; }
 
-    // Босс-прораб или обычные рабочие
-    if (boss) {
-      updateBoss(dt);
-    } else {
-      for (const w of workers) {
-        w.x += w.dir * w.speed * dt;
-        if (w.x < 45) { w.x = 45; w.dir = 1; }
-        if (w.x > W - 45) { w.x = W - 45; w.dir = -1; }
-        w.dropTimer -= dt;
-        if (w.dropTimer <= 0) {
-          spawnDrop(w.x, w.y + 24);
-          w.dropTimer = Math.max(0.7, 1.6 - level*0.05) + Math.random() * 1.1;
+    for (let i=drops.length-1;i>=0;i--){
+      const d=drops[i]; d.y += d.vy*dt; d.rot += d.spin*dt;
+      if (d.y>=CATCH_Y && d.y<=CATCH_Y+CATCH_H && Math.abs(d.x-player.x)<=BASKET_HALF){
+        if (d.bad){ lives--; shake=12; addParticles(d.x,CATCH_Y,'#16140a',18); Sfx.bad(); if (boss) boss.hp=Math.min(boss.maxHp,boss.hp+6); }
+        else { score+=10; addParticles(d.x,CATCH_Y,'#16140a',12); Sfx.catch(); if (boss){ boss.hp-=4; Sfx.hit(); if (boss.hp<=0) defeatBoss(); } }
+        drops.splice(i,1); checkLevel(); continue;
+      }
+      if (d.y>LH+20){ if (!d.bad){ lives--; shake=8; Sfx.miss(); } drops.splice(i,1); }
+    }
+    for (let i=particles.length-1;i>=0;i--){
+      const p=particles[i]; p.vy+=600*dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.life-=dt;
+      if (p.life<=0) particles.splice(i,1);
+    }
+    if (shake>0) shake=Math.max(0,shake-dt*40);
+    if (lives<=0){ state='over'; if (score>best){ best=score; localStorage.setItem('otdelK_best',String(best)); } Sfx.over(); }
+  }
+
+  function checkLevel(){
+    const nl = 1+Math.floor(score/100);
+    if (nl>level){
+      level=nl; addParticles(player.x,CATCH_Y,'#16140a',24);
+      if (level%5===0 && !boss) startBoss();
+      for (const r of REWARDS){
+        if (level>=r.lvl && !awarded.has(r.lvl)){
+          awarded.add(r.lvl); prizeBanner={ text:'ПОДАРОК: '+r.name, t:3.4 }; Sfx.win();
         }
       }
     }
-    if (bossBanner > 0) bossBanner = Math.max(0, bossBanner - dt);
-
-    // Падающие предметы
-    for (let i = drops.length - 1; i >= 0; i--) {
-      const d = drops[i];
-      d.y += d.vy * dt;
-      d.rot += d.spin * dt;
-
-      // Попадание в корзину
-      if (d.y >= CATCH_Y && d.y <= CATCH_Y + CATCH_H && Math.abs(d.x - player.x) <= BASKET_HALF) {
-        if (d.bad) {
-          lives--; shake = 12; addParticles(d.x, CATCH_Y, '#ff3b3b', 18); Sfx.bad();
-          if (boss) boss.hp = Math.min(boss.maxHp, boss.hp + 6);
-        } else {
-          score += 10; addParticles(d.x, CATCH_Y, '#ffd400', 12); Sfx.catch();
-          if (boss) { boss.hp -= 4; Sfx.hit(); if (boss.hp <= 0) defeatBoss(); }
-        }
-        drops.splice(i, 1);
-        checkLevel();
-        continue;
-      }
-      // Ушёл за экран
-      if (d.y > H + 20) {
-        if (!d.bad) { lives--; shake = 8; Sfx.miss(); }
-        drops.splice(i, 1);
-      }
-    }
-
-    // Частицы
-    for (let i = particles.length - 1; i >= 0; i--) {
-      const p = particles[i];
-      p.vy += 600 * dt;
-      p.x += p.vx * dt; p.y += p.vy * dt;
-      p.life -= dt;
-      if (p.life <= 0) particles.splice(i, 1);
-    }
-
-    if (shake > 0) shake = Math.max(0, shake - dt * 40);
-    if (lives <= 0) {
-      state = 'over';
-      if (score > best) { best = score; localStorage.setItem('otdelK_best', String(best)); }
-      Sfx.over();
-    }
   }
 
-  function checkLevel() {
-    const newLevel = 1 + Math.floor(score / 100);
-    if (newLevel > level) {
-      level = newLevel; addParticles(player.x, CATCH_Y, '#22c1c3', 24);
-      if (level % 5 === 0 && !boss) startBoss();
-    }
-  }
-
-  // --- Босс: прораб ---
-  function startBoss() {
-    boss = { x: W/2, y: 55, dir: 1, speed: 78, dropTimer: 0.5, hp: 100, maxHp: 100 };
-    bossBanner = 1.8;
-    Sfx.boss();
-  }
-  function updateBoss(dt) {
-    boss.x += boss.dir * boss.speed * dt;
-    if (boss.x < 60) { boss.x = 60; boss.dir = 1; }
-    if (boss.x > W - 60) { boss.x = W - 60; boss.dir = -1; }
+  // ---- Босс: прораб ----
+  function startBoss(){ boss={ x:LW/2, y:BOSS_Y, dir:1, speed:78, dropTimer:0.5, hp:100, maxHp:100 }; bossBanner=1.8; Sfx.boss(); }
+  function updateBoss(dt){
+    boss.x += boss.dir*boss.speed*dt;
+    if (boss.x<50){ boss.x=50; boss.dir=1; } if (boss.x>LW-50){ boss.x=LW-50; boss.dir=-1; }
     boss.dropTimer -= dt;
-    if (boss.dropTimer <= 0) {
-      const bad = Math.random() < 0.15;
-      const icon = bad ? BAD_ITEM : GOOD_ITEMS[(Math.random()*GOOD_ITEMS.length)|0];
-      drops.push({ x: boss.x, y: boss.y + 30, vy: 205 + level*14 + Math.random()*30,
-                   icon, bad, r: 16, spin: (Math.random()-0.5)*2, rot: 0 });
-      boss.dropTimer = 0.30 + Math.random()*0.12;
+    if (boss.dropTimer<=0){
+      const bad=Math.random()<0.15; const icon=bad?BAD_ITEM:GOOD_ITEMS[(Math.random()*GOOD_ITEMS.length)|0];
+      drops.push({ x:boss.x, y:boss.y+30, vy:205+level*14+Math.random()*30, icon, bad, rot:(Math.random()-0.5)*2 });
+      boss.dropTimer=0.30+Math.random()*0.12;
     }
   }
-  function defeatBoss() {
-    score += 200; Sfx.win();
-    addParticles(player.x, CATCH_Y, '#22c1c3', 40);
-    addParticles(boss.x, boss.y, '#ffd400', 30);
-    boss = null;
+  function defeatBoss(){ score+=200; Sfx.win(); addParticles(player.x,CATCH_Y,'#16140a',40); addParticles(boss.x,boss.y,'#16140a',30); boss=null; }
+
+  // ---- Отрисовка: железо ----
+  function drawCase(){
+    roundRect(0,0,W,H,18); ctx.fillStyle=CASE; ctx.fill();
+    ctx.fillStyle='rgba(0,0,0,0.10)'; roundRect(0,H-26,W,26,18); ctx.fill();
+    ctx.fillStyle='rgba(255,255,255,0.12)'; roundRect(8,8,W-16,10,5); ctx.fill();
+  }
+  function drawBrand(){
+    ctx.fillStyle=INK; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='bold 17px "Courier New", monospace'; ctx.fillText('ЭЛЕКТРОНИКА · ОТДЕЛ «К»', W/2, 30);
+    ctx.font='9px monospace'; ctx.fillText('ИГРА НА ПРИЗЫ', W/2, 48);
+  }
+  function drawButtons(){
+    const y=H-16, pos=[W*0.22,W*0.41,W*0.59,W*0.78], sym=['◀','▶','▲','●'];
+    pos.forEach((x,i)=>{ ctx.fillStyle=INK; ctx.beginPath(); ctx.arc(x,y,15,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle=CASE; ctx.font='14px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(sym[i],x,y); });
   }
 
-  function drawBoss() {
-    const x = boss.x, y = boss.y;
-    // тело (красный костюм прораба)
-    ctx.fillStyle = '#b3261e';
-    ctx.fillRect(x - 20, y - 8, 40, 34);
-    // руки
-    ctx.fillStyle = '#f1c27d';
-    ctx.fillRect(x - 27, y - 4, 8, 22);
-    ctx.fillRect(x + 19, y - 4, 8, 22);
-    // голова
-    ctx.fillStyle = '#f1c27d';
-    ctx.beginPath(); ctx.arc(x, y - 18, 12, 0, Math.PI*2); ctx.fill();
-    // красная каска прораба
-    ctx.fillStyle = '#e10600';
-    ctx.beginPath(); ctx.arc(x, y - 20, 13, Math.PI, 2*Math.PI); ctx.fill();
-    ctx.fillRect(x - 15, y - 22, 30, 4);
-    // планшет
-    ctx.font = '22px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('📋', x + 26, y + 6);
-    // табличка
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif';
-    ctx.fillText('ПРОРАБ', x, y - 40);
+  // ---- Отрисовка: персонажи (силуэты) ----
+  function drawWorker(w){
+    const x=w.x, y=w.y; ctx.fillStyle=INK;
+    ctx.fillRect(x-10,y-6,20,24); ctx.beginPath(); ctx.arc(x,y-14,8,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x,y-16,9,Math.PI,2*Math.PI); ctx.fill(); ctx.fillRect(x-11,y-17,22,3);
+    ctx.font='bold 9px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(w.type==='uz'?'УЗ':'ТЖ', x, y-30);
   }
-
-  function drawBossBar() {
-    const bw = W - 80, bx = 40, by = 138;
-    ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(bx - 2, by - 2, bw + 4, 16);
-    ctx.fillStyle = '#3a0d0d'; ctx.fillRect(bx, by, bw, 12);
-    const pct = Math.max(0, boss.hp / boss.maxHp);
-    ctx.fillStyle = pct > 0.3 ? '#ff3b3b' : '#ffae00';
-    ctx.fillRect(bx, by, bw * pct, 12);
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('ПРОРАБ: лови инструменты, сбивай ХП!', W/2, by + 6);
+  function drawPlayer(){
+    const x=player.x, y=GY; ctx.fillStyle=INK;
+    ctx.fillRect(x-12,y+6,9,22); ctx.fillRect(x+3,y+6,9,22);
+    ctx.fillRect(x-16,y-14,32,22);
+    ctx.beginPath(); ctx.arc(x,y-24,10,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x,y-26,11,Math.PI,2*Math.PI); ctx.fill(); ctx.fillRect(x-13,y-28,26,3);
+    ctx.beginPath(); ctx.moveTo(x-BASKET_HALF,y-6); ctx.lineTo(x+BASKET_HALF,y-6);
+    ctx.lineTo(x+BASKET_HALF-8,y+CATCH_H-8); ctx.lineTo(x-BASKET_HALF+8,y+CATCH_H-8); ctx.closePath(); ctx.fill();
   }
-
-  function drawBossBanner() {
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'rgba(0,0,0,0.5)';
-    ctx.fillRect(0, H/2 - 60, W, 120);
-    ctx.fillStyle = '#ff3b3b'; ctx.font = 'bold 40px sans-serif';
-    ctx.fillText('⚠ БОСС ⚠', W/2, H/2 - 10);
-    ctx.fillStyle = '#ffd400'; ctx.font = 'bold 26px sans-serif';
-    ctx.fillText('ПРОРАБ', W/2, H/2 + 30);
+  function drawBoss(){
+    const x=boss.x, y=boss.y; ctx.fillStyle=INK;
+    ctx.fillRect(x-18,y-8,36,30); ctx.fillRect(x-24,y-4,8,20); ctx.fillRect(x+16,y-4,8,20);
+    ctx.beginPath(); ctx.arc(x,y-16,11,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x,y-18,12,Math.PI,2*Math.PI); ctx.fill(); ctx.fillRect(x-14,y-20,28,3);
+    ctx.font='bold 10px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('ШЕФ', x, y-34);
   }
-
-  // --- Отрисовка ---
-  function drawBackground() {
-    // Небо
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#bfe9ff'); g.addColorStop(1, '#e9f7ff');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-
-    // Облака
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    cloud(70, 130, 26); cloud(330, 100, 30); cloud(220, 200, 20);
-
-    // Строящееся здание наверху (леса)
-    ctx.fillStyle = '#c9a06a';
-    ctx.fillRect(20, 40, W - 40, 60);
-    ctx.fillStyle = '#b07d44';
-    for (let x = 20; x < W - 20; x += 36) ctx.fillRect(x, 40, 4, 60);
-    ctx.fillStyle = '#7a5a32'; ctx.fillRect(20, 96, W - 40, 4);
-
-    // Земля + сигнальная лента
-    ctx.fillStyle = '#6b7280'; ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
-    for (let x = -20; x < W; x += 40) {
-      ctx.fillStyle = (x / 40) % 2 === 0 ? '#ffb300' : '#222';
-      ctx.beginPath();
-      ctx.moveTo(x, GROUND_Y - 10);
-      ctx.lineTo(x + 20, GROUND_Y - 10);
-      ctx.lineTo(x + 10, GROUND_Y);
-      ctx.lineTo(x - 10, GROUND_Y);
-      ctx.closePath(); ctx.fill();
+  function drawDrops(){
+    for (const d of drops){
+      const sp=itemSprites[d.icon];
+      if (sp) ctx.drawImage(sp, d.x-16, d.y-16, 32, 32);
+      else { ctx.font='30px serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(d.icon, d.x, d.y); }
+      if (d.bad){ ctx.strokeStyle=INK; ctx.lineWidth=2; ctx.beginPath(); ctx.arc(d.x,d.y,18,0,Math.PI*2); ctx.stroke(); }
     }
   }
-
-  function cloud(x, y, r) {
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI*2);
-    ctx.arc(x + r, y + 4, r*0.8, 0, Math.PI*2);
-    ctx.arc(x - r, y + 4, r*0.7, 0, Math.PI*2);
-    ctx.fill();
+  function drawParticles(){
+    for (const p of particles){ ctx.globalAlpha=Math.max(0,p.life); ctx.fillStyle=p.color; ctx.fillRect(p.x,p.y,p.size,p.size); }
+    ctx.globalAlpha=1;
   }
 
-  function drawWorker(w) {
-    const x = w.x, y = w.y;
-    // тело (жилет)
-    ctx.fillStyle = w.type === 'uz' ? '#1f6feb' : '#2ea043';
-    ctx.fillRect(x - 12, y - 6, 24, 26);
-    // голова
-    ctx.fillStyle = '#f1c27d';
-    ctx.beginPath(); ctx.arc(x, y - 14, 9, 0, Math.PI*2); ctx.fill();
-    // каска
-    ctx.fillStyle = '#ffcc00';
-    ctx.beginPath(); ctx.arc(x, y - 16, 9, Math.PI, 2*Math.PI); ctx.fill();
-    ctx.fillRect(x - 11, y - 17, 22, 3);
-    // флаг национальности
-    ctx.font = '15px serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(w.type === 'uz' ? '🇺🇿' : '🇹🇯', x, y - 32);
+  // ---- Отрисовка: HUD / бары ----
+  function drawHUD(){
+    ctx.fillStyle=INK; ctx.textAlign='left'; ctx.textBaseline='top'; ctx.font='bold 13px "Courier New", monospace';
+    ctx.fillText('ОЧКИ '+score, 8, 6);
+    ctx.textAlign='center'; ctx.fillText('УР.'+level, LW/2, 6);
+    ctx.textAlign='right'; let s=''; for(let i=0;i<lives;i++) s+='■'; for(let i=lives;i<5;i++) s+='·';
+    ctx.fillText('Ж '+s, LW-8, 6);
+    ctx.textAlign='left'; ctx.font='12px monospace'; ctx.fillText(muted?'🔇':'🔊', 8, 22);
+  }
+  function drawRewardsBar(){
+    const x0=10, w=LW-20, y=28, h=6;
+    ctx.fillStyle='rgba(22,20,10,0.25)'; ctx.fillRect(x0,y,w,h);
+    ctx.fillStyle=INK; ctx.fillRect(x0,y,w*Math.min(1,level/10),h);
+    REWARDS.forEach(r=>{ const tx=x0+(r.lvl/10)*w; ctx.fillStyle=INK; ctx.fillRect(tx-1,y-2,2,h+4);
+      if (awarded.has(r.lvl)){ ctx.beginPath(); ctx.arc(tx,y+h/2,4,0,Math.PI*2); ctx.fill(); } });
+    ctx.fillStyle=INK; ctx.textAlign='center'; ctx.font='8px monospace'; ctx.fillText('ПУТЬ К ПОДАРКУ', LW/2, y+11);
+  }
+  function drawBossBar(){
+    const bw=LW-60, bx=30, by=44;
+    ctx.fillStyle='rgba(22,20,10,0.35)'; ctx.fillRect(bx-2,by-2,bw+4,14);
+    ctx.fillStyle='rgba(22,20,10,0.5)'; ctx.fillRect(bx,by,bw,10);
+    const pct=Math.max(0,boss.hp/boss.maxHp); ctx.fillStyle=INK; ctx.fillRect(bx,by,bw*pct,10);
+    ctx.fillStyle=INK; ctx.font='bold 9px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('ШЕФ: ЛОВИ, СБИВАЙ ХП!', LW/2, by+5);
+  }
+  function drawBossBanner(){
+    ctx.fillStyle='rgba(22,20,10,0.6)'; ctx.fillRect(0,LH/2-50,LW,100);
+    ctx.fillStyle=LCD; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='bold 30px "Courier New", monospace'; ctx.fillText('БОСС', LW/2, LH/2-14);
+    ctx.font='bold 22px monospace'; ctx.fillText('ПРОРАБ', LW/2, LH/2+16);
+  }
+  function drawPrizeBanner(){
+    const a=Math.min(1,prizeBanner.t/0.6); ctx.globalAlpha=a;
+    const bw=LW-36, bx=18, by=LH/2-34;
+    ctx.fillStyle=INK; ctx.fillRect(bx,by,bw,68);
+    ctx.fillStyle=LCD; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='bold 13px monospace'; ctx.fillText('ПОДАРОК ОТКРЫТ!', LW/2, by+16);
+    ctx.font='bold 10px monospace'; ctx.fillText(prizeBanner.text.replace('ПОДАРОК: ',''), LW/2, by+40);
+    ctx.globalAlpha=1;
   }
 
-  function drawPlayer() {
-    const x = player.x, y = GROUND_Y;
-    // ноги
-    ctx.fillStyle = '#2b2b2b';
-    ctx.fillRect(x - 14, y + 6, 10, 24);
-    ctx.fillRect(x + 4, y + 6, 10, 24);
-    // тело — оранжевый жилет
-    ctx.fillStyle = '#ff7a00';
-    ctx.fillRect(x - 18, y - 14, 36, 24);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(x - 18, y - 4, 36, 3);
-    ctx.fillRect(x - 18, y + 2, 36, 3);
-    // голова
-    ctx.fillStyle = '#f1c27d';
-    ctx.beginPath(); ctx.arc(x, y - 26, 11, 0, Math.PI*2); ctx.fill();
-    // каска
-    ctx.fillStyle = '#ffd400';
-    ctx.beginPath(); ctx.arc(x, y - 28, 12, Math.PI, 2*Math.PI); ctx.fill();
-    ctx.fillRect(x - 14, y - 30, 28, 4);
-    // корзина
-    ctx.fillStyle = '#9c6b34';
-    ctx.beginPath();
-    ctx.moveTo(x - BASKET_HALF, y - 6);
-    ctx.lineTo(x + BASKET_HALF, y - 6);
-    ctx.lineTo(x + BASKET_HALF - 8, y + CATCH_H - 8);
-    ctx.lineTo(x - BASKET_HALF + 8, y + CATCH_H - 8);
-    ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = '#5e3b16'; ctx.lineWidth = 2; ctx.stroke();
-    // планки корзины
-    ctx.strokeStyle = '#7a5126';
-    for (let i = 1; i < 4; i++) {
-      const yy = y - 6 + (CATCH_H - 8) * i / 4;
-      ctx.beginPath(); ctx.moveTo(x - BASKET_HALF + (8*i/4), yy); ctx.lineTo(x + BASKET_HALF - (8*i/4), yy); ctx.stroke();
-    }
+  // ---- Экраны ----
+  function drawStart(){
+    ctx.fillStyle='rgba(22,20,10,0.80)'; ctx.fillRect(0,0,LW,LH);
+    ctx.fillStyle=LCD; ctx.textAlign='center'; ctx.textBaseline='middle';
+    let y=34;
+    if (logoReady){ const lw=170, lh=logoImg.height*(lw/logoImg.width); ctx.drawImage(logoImg,(LW-lw)/2,y,lw,lh); y+=lh+14; }
+    ctx.font='bold 32px "Courier New", monospace'; ctx.fillText('ОТДЕЛ «К»', LW/2, y+8); y+=42;
+    ctx.font='bold 12px monospace'; ctx.fillText('ЭЛЕКТРОНИКА · СТРОЙКА', LW/2, y); y+=22;
+    ctx.font='11px monospace';
+    ['Лови инструменты в корзину.','БЕГИ ОТ 💸 — это штраф!','Каждый уровень — ближе к подарку.','БОСС ПРОРАБ каждые 5 ур.'].forEach(r=>{ ctx.fillText(r,LW/2,y); y+=16; });
+    y+=4; ctx.font='bold 11px monospace'; ctx.fillText('— ПРИЗЫ —', LW/2, y); y+=16;
+    ctx.font='10px monospace';
+    REWARDS.forEach(r=>{ ctx.fillText('УР.'+r.lvl+'  '+r.name, LW/2, y); y+=14; });
+    y+=4; ctx.font='8px monospace'; ctx.fillText(BASE_LIST, LW/2, y); y+=16;
+    ctx.font='bold 13px monospace'; ctx.fillText('▶ ТАП / ПРОБЕЛ — СТАРТ', LW/2, LH-26);
+  }
+  function drawOver(){
+    ctx.fillStyle='rgba(22,20,10,0.84)'; ctx.fillRect(0,0,LW,LH);
+    ctx.fillStyle=LCD; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='bold 28px "Courier New", monospace'; ctx.fillText('СМЕНА ОКОНЧЕНА', LW/2, 76);
+    ctx.font='bold 18px monospace'; ctx.fillText('ОЧКИ: '+score, LW/2, 124); ctx.fillText('РЕКОРД: '+best, LW/2, 152);
+    ctx.font='bold 12px monospace'; ctx.fillText('— ТВОИ ПОДАРКИ —', LW/2, 196);
+    let y=222; ctx.font='10px monospace';
+    REWARDS.forEach(r=>{ const got=awarded.has(r.lvl); ctx.fillStyle=got?LCD:'rgba(217,198,74,0.4)';
+      ctx.fillText((got?'★ ':'✓ ')+'УР.'+r.lvl+' '+r.name, LW/2, y); y+=16; });
+    ctx.fillStyle=LCD; ctx.font='bold 13px monospace'; ctx.fillText('▶ ТАП — ЗАНОВО', LW/2, LH-26);
   }
 
-  function drawDrops() {
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    for (const d of drops) {
-      ctx.save();
-      ctx.translate(d.x, d.y);
-      ctx.rotate(d.rot);
-      ctx.font = '30px serif';
-      if (d.bad) {
-        ctx.shadowColor = 'rgba(255,0,0,0.5)'; ctx.shadowBlur = 8;
-      }
-      ctx.fillText(d.icon, 0, 0);
-      ctx.restore();
-    }
-  }
-
-  function drawParticles() {
-    for (const p of particles) {
-      ctx.globalAlpha = Math.max(0, p.life);
-      ctx.fillStyle = p.color;
-      ctx.fillRect(p.x, p.y, p.size, p.size);
-    }
-    ctx.globalAlpha = 1;
-  }
-
-  function drawHUD() {
-    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    ctx.fillStyle = '#222'; ctx.font = 'bold 20px sans-serif';
-    ctx.fillText('Очки: ' + score, 12, 110);
-    ctx.textAlign = 'center';
-    ctx.fillText('Уровень ' + level, W/2, 110);
-    // жизни — каски
-    ctx.textAlign = 'right';
-    let s = '';
-    for (let i = 0; i < lives; i++) s += '⛑️';
-    for (let i = lives; i < 5; i++) s += '·';
-    ctx.font = '18px serif';
-    ctx.fillText(s, W - 12, 110);
-    // индикатор звука
-    ctx.textAlign = 'left'; ctx.font = '14px serif';
-    ctx.fillText(muted ? '🔇' : '🔊', 12, 134);
-  }
-
-  function drawCenterText(title, sub) {
-    ctx.fillStyle = 'rgba(0,0,0,0.55)';
-    ctx.fillRect(0, 0, W, H);
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffd400';
-    ctx.font = 'bold 44px sans-serif';
-    ctx.fillText(title, W/2, H/2 - 60);
-    ctx.fillStyle = '#fff';
-    ctx.font = '18px sans-serif';
-    const lines = sub.split('\n');
-    lines.forEach((l, i) => ctx.fillText(l, W/2, H/2 - 10 + i * 28));
-  }
-
-  function render() {
+  // ---- Главный рендер ----
+  function render(){
+    ctx.clearRect(0,0,W,H);
     ctx.save();
-    if (shake > 0) ctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake);
-    drawBackground();
-
-    if (state === 'playing' || state === 'over') {
+    if (shake>0) ctx.translate((Math.random()-0.5)*shake,(Math.random()-0.5)*shake);
+    drawCase(); drawBrand(); drawButtons();
+    ctx.fillStyle=CASE_D; roundRect(BEZEL.x,BEZEL.y,BEZEL.w,BEZEL.h,12); ctx.fill();
+    ctx.drawImage(lcdBg, SCREEN.x, SCREEN.y);
+    ctx.save(); ctx.translate(SCREEN.x, SCREEN.y);
+    if (state==='playing' || state==='over'){
       if (boss) drawBoss(); else workers.forEach(drawWorker);
-      drawDrops();
-      drawPlayer();
-      drawParticles();
-      drawHUD();
+      drawDrops(); drawPlayer(); drawParticles();
+      drawHUD(); drawRewardsBar();
       if (boss) drawBossBar();
-      if (bossBanner > 0) drawBossBanner();
+      if (bossBanner>0) drawBossBanner();
+      if (prizeBanner) drawPrizeBanner();
     }
+    if (state==='start') drawStart();
+    else if (state==='over') drawOver();
     ctx.restore();
-
-    if (state === 'start') {
-      ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
-      let y = 80;
-      if (drawLogo(W/2, y, 230, 210)) y += 215;
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#ffd400'; ctx.font = 'bold 44px sans-serif';
-      ctx.fillText('Отдел «К»', W/2, y + 20);
-      ctx.fillStyle = '#fff'; ctx.font = '17px sans-serif';
-      const lines = [
-        'Строитель в каске ловит',
-        'инструменты и материалы в корзину.',
-        '',
-        '🇺🇿 и 🇹🇯 на лесах сбрасывают добычу.',
-        '',
-        'Лови всё, кроме 💸!',
-        'Босс каждые 5 уровней 👷‍♂️',
-        '',
-        'Нажми / тапни, чтобы начать'
-      ];
-      lines.forEach((l, i) => ctx.fillText(l, W/2, y + 60 + i * 24));
-    } else if (state === 'over') {
-      drawCenterText('Смена окончена',
-        'Очки: ' + score + '\nРекорд: ' + best + '\n\nНажми / тапни,\nчтобы начать заново');
-    }
+    ctx.strokeStyle=CASE_D; ctx.lineWidth=4; roundRect(SCREEN.x-2,SCREEN.y-2,LW+4,LH+4,10); ctx.stroke();
+    ctx.restore();
   }
 
-  // --- Главный цикл ---
-  function loop(now) {
-    const dt = Math.min(0.033, (now - lastTime) / 1000 || 0);
-    lastTime = now;
-    update(dt);
-    render();
-    requestAnimationFrame(loop);
+  function loop(now){
+    const dt=Math.min(0.033,(now-lastTime)/1000||0); lastTime=now;
+    update(dt); render(); requestAnimationFrame(loop);
   }
-  requestAnimationFrame(loop);
+
+  buildSprites(); buildLCD(); requestAnimationFrame(loop);
 })();
 </script>
 </body>
