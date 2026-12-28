@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Отдел «К» — Электроника · Pac</title>
+<link rel="icon" href="logo.jpeg" />
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #2a2a26;
+    font-family: "Courier New", monospace;
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #wrap { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+  #game { background: #f2c200; max-width: 100%; max-height: 100%; border-radius: 14px; box-shadow: 0 10px 50px rgba(0,0,0,0.7); touch-action: none; }
+  #hint { position: fixed; bottom: 6px; left: 0; right: 0; text-align: center; color: #b9b39a; font-size: 11px; pointer-events: none; }
+</style>
+</head>
+<body>
+  <div id="wrap"><canvas id="game"></canvas></div>
+  <div id="hint">◀ ▶ ▲ ▼ / WASD · тап и удержание · M — звук</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // ---- Размеры и «железо» Электроники ----
+  const W = 450, H = 800;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.scale(dpr, dpr);
+
+  const CASE = '#f2c200', CASE_D = '#bd9200', LCD = '#d9c64a', INK = '#16140a';
+  const BEZEL = { x: 10, y: 66, w: 430, h: 668 };
+  const SCREEN = { x: 24, y: 78, w: 402, h: 644 };
+  const LW = SCREEN.w, LH = SCREEN.h;
+
+  // ---- Мазе: 21 × 19 клеток ----
+  const ROWS = 21, COLS = 19, CELL = 20;
+  const MW = COLS * CELL, MH = ROWS * CELL;
+  const MX = SCREEN.x + Math.round((LW - MW) / 2);
+  const MY = SCREEN.y + 58;
+
+  const REWARDS = [
+    { lvl: 2,  name: '-25% НА РАБОТЫ' },
+    { lvl: 4,  name: 'СКИДКА НА МАТЕРИАЛЫ «БАЗЫ»' },
+    { lvl: 7,  name: 'ДИЗАЙН-ПРОЕКТ + ВИЗУАЛ В ПОДАРОК' }
+  ];
+  const BASE_LIST = 'БАЗА: ламинат, плитка, краска, обои, сантехника…';
+
+  // ---- Состояние ----
+  let state = 'start';
+  let score = 0, lives = 3, level = 1;
+  let best = parseInt(localStorage.getItem('otdelK_pac_best') || '0', 10) || 0;
+  let lastTime = 0, shake = 0;
+  let prizeBanner = null, boss = null, bossBanner = 0;
+  let frightened = 0, frightenedFlash = 0, deathTimer = 0;
+  let awarded = new Set();
+
+  const pac = { x: 0, y: 0, dir: {x:0,y:0}, mouth: 0, mouthDir: 1, speed: 150 };
+  let ghosts = [], pellets = [], powerPellets = [], particles = [];
+  let grid = [];
+
+  const logoImg = new Image(); logoImg.src = 'logo.jpeg';
+  let logoReady = false; logoImg.onload = () => logoReady = true;
+
+  // ---- Звук ----
+  let actx = null;
+  function initAudio(){ if(!actx){ try{ actx = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } if(actx&&actx.state==='suspended') actx.resume(); }
+  function tone(freq,dur,type,vol,slideTo){
+    if(muted||!actx) return;
+    const t=actx.currentTime, o=actx.createOscillator(), g=actx.createGain();
+    o.type=type||'square'; o.frequency.setValueAtTime(freq,t);
+    if(slideTo) o.frequency.exponentialRampToValueAtTime(slideTo,t+dur);
+    g.gain.setValueAtTime(vol||0.12,t); g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+    o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t+dur+0.02);
+  }
+  function seq(notes,step,type,vol){ notes.forEach((f,i)=>setTimeout(()=>tone(f,step*1.6,type,vol),i*step*1000)); }
+  const Sfx = {
+    eat(){ tone(760,0.05,'square',0.08,900); },
+    power(){ tone(520,0.09,'square',0.12,1040); setTimeout(()=>tone(780,0.09,'square',0.12,1180),90); },
+    ghost(){ tone(220,0.12,'square',0.14,520); },
+    powerEat(){ seq([660,880,1100,1320],0.05,'square',0.12); },
+    die(){ seq([600,400,220,110],0.12,'triangle',0.16); },
+    level(){ seq([523,659,784,1046],0.07,'square',0.12); },
+    boss(){ tone(110,0.5,'sawtooth',0.2,55); setTimeout(()=>tone(82,0.5,'sawtooth',0.2,55),200); },
+    prize(){ seq([523,659,784,1046,1318],0.08,'square',0.13); },
+    over(){ seq([440,392,330,262],0.16,'triangle',0.14); }
+  };
+  let muted = false;
+
+  // ---- Мазе-генерация (рекурсивный обратный слежка + петли) ----
+  function buildMaze(){
+    const g = Array.from({length:ROWS},()=>new Array(COLS).fill(1));
+    const Rc=(ROWS-1)/2, Cc=(COLS-1)/2;
+    const seen = Array.from({length:Rc},()=>new Array(Cc).fill(false));
+    const stack = [[0,0]]; seen[0][0]=true; g[1][1]=0;
+    const dirs = [[-1,0],[1,0],[0,-1],[0,1]];
+    while(stack.length){
+      const [r,c]=stack[stack.length-1];
+      const opts=[];
+      for(const [dr,dc] of dirs){
+        const nr=r+dr, nc=c+dc;
+        if(nr>=0&&nr<Rc&&nc>=0&&nc<Cc&&!seen[nr][nc]) opts.push([nr,nc,dr,dc]);
+      }
+      if(opts.length){
+        const [nr,nc,dr,dc]=opts[(Math.random()*opts.length)|0];
+        seen[nr][nc]=true;
+        g[2*r+1+dr][2*c+1+dc]=0;      // стена между клетками
+        g[2*nr+1][2*nc+1]=0;          // сама клетка
+        stack.push([nr,nc]);
+      } else stack.pop();
+    }
+    // петли: удаляем часть стен, не нарушая связность
+    for(let r=1;r<ROWS-1;r++) for(let c=1;c<COLS-1;c++){
+      if(g[r][c]!==1) continue;
+      const horiz = g[r][c-1]===0 && g[r][c+1]===0 && g[r-1][c]===1 && g[r+1][c]===1;
+      const vert  = g[r-1][c]===0 && g[r+1][c]===0 && g[r][c-1]===1 && g[r][c+1]===1;
+      if((horiz||vert) && Math.random()<0.10) g[r][c]=0;
+    }
+    return g;
+  }
+  function isWall(px,py){
+    const c=Math.floor((px-MX)/CELL), r=Math.floor((py-MY)/CELL);
+    if(r<0||r>=ROWS||c<0||c>=COLS) return true;
+    return grid[r][c]===1;
+  }
+  function cellOf(x,y){ return { c:Math.floor((x-MX)/CELL), r:Math.floor((y-MY)/CELL) }; }
+  function cellCenter(c,r){ return { x: MX+c*CELL+CELL/2, y: MY+r*CELL+CELL/2 }; }
+  function isFloorCell(c,r){ if(r<0||r>=ROWS||c<0||c>=COLS) return false; return grid[r][c]===0; }
+  function nearestFloor(c,r){
+    for(let d=0; d<ROWS+COLS; d++) for(let dr=-d;dr<=d;dr++){
+      const r2=r+dr; if(r2<0||r2>=ROWS) continue;
+      for(let dc=-(d-Math.abs(dr)); dc<=(d-Math.abs(dr)); dc+=2){
+        const c2=c+dc; if(c2<0||c2>=COLS) continue;
+        if(grid[r2][c2]===0) return {c:c2,r:r2};
+      }
+    }
+    return {c:1,r:1};
+  }
+
+  // ---- Утилиты ----
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath(); ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+  }
+  function addParticles(x,y,color,n){
+    for(let i=0;i<n;i++) particles.push({ x,y, vx:(Math.random()-0.5)*220, vy:-Math.random()*220-40, life:0.6+Math.random()*0.3, color, size:3+Math.random()*3 });
+  }
+
+  // ---- Перезапуск уровня / игры ----
+  function newLevel(keepScore){
+    grid = buildMaze();
+    pellets = []; powerPellets = [];
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++){
+      if(grid[r][c]===0) pellets.push({c,r,eaten:false});
+    }
+    // супераврубы у углов
+    [[1,1],[1,COLS-2],[ROWS-2,1],[ROWS-2,COLS-2]].forEach(([c,r])=>{
+      const f=nearestFloor(c,r); powerPellets.push({c:f.c,r:f.r,eaten:false});
+    });
+    const start=nearestFloor(Math.floor(COLS/2), Math.floor(ROWS*0.62));
+    const pc=cellCenter(start.c,start.r);
+    pac.x=pc.x; pac.y=pc.y; pac.dir={x:0,y:0}; pac.mouth=0;
+    const nGhosts=Math.min(4, 1+Math.floor(level/2));
+    ghosts=[];
+    const spawns=[[Math.floor(COLS/2)-1,Math.floor(ROWS*0.7)],[Math.floor(COLS/2),Math.floor(ROWS*0.7)],[Math.floor(COLS/2)+1,Math.floor(ROWS*0.7)],[Math.floor(COLS/2)-2,Math.floor(ROWS*0.8)]];
+    for(let i=0;i<nGhosts;i++){
+      const sp=nearestFloor(spawns[i%spawns.length][0], spawns[i%spawns.length][1]);
+      const cc=cellCenter(sp.c,sp.r);
+      ghosts.push({ c:sp.c, r:sp.r, x:cc.x, y:cc.y, dir:{x:0,y:-1}, speed:62+level*8, target:{c:sp.c,r:sp.r}, respawn:0, isBoss:false });
+    }
+    frightened=0; frightenedFlash=0; deathTimer=0;
+    if(!keepScore){ /* score kept */ }
+  }
+  function resetGame(){
+    score=0; lives=3; level=1; awarded=new Set(); prizeBanner=null; boss=null; bossBanner=0;
+    particles=[]; newLevel(true);
+  }
+  function startOrRestart(){ initAudio(); if(state!=='playing'){ resetGame(); state='playing'; lastTime=performance.now(); } }
+
+  // ---- Ввод ----
+  let pointerActive=false, pointerX=0, pointerY=0;
+  function localX(clientX){ const r=canvas.getBoundingClientRect(); return Math.max(0,Math.min(LW,(clientX-r.left)/r.width*W - SCREEN.x)); }
+  function localY(clientY){ const r=canvas.getBoundingClientRect(); return Math.max(0,Math.min(LH,(clientY-r.top)/r.height*H - SCREEN.y)); }
+  window.addEventListener('keydown', e=>{
+    const k=e.key.toLowerCase();
+    if(k==='arrowleft'||k==='a') setDir(-1,0);
+    else if(k==='arrowright'||k==='d') setDir(1,0);
+    else if(k==='arrowup'||k==='w') setDir(0,-1);
+    else if(k==='arrowdown'||k==='s') setDir(0,1);
+    else if(k===' '||k==='enter') startOrRestart();
+    else if(k==='m') muted=!muted;
+  });
+  window.addEventListener('keyup', ()=>{});
+  function setDir(dx,dy){ pac.dir={x:dx,y:dy}; }
+  canvas.addEventListener('pointerdown', e=>{ initAudio(); pointerActive=true; pointerX=localX(e.clientX); pointerY=localY(e.clientY); startOrRestart(); });
+  canvas.addEventListener('pointermove', e=>{ if(pointerActive){ pointerX=localX(e.clientX); pointerY=localY(e.clientY); } });
+  window.addEventListener('pointerup', ()=>pointerActive=false);
+  window.addEventListener('pointercancel', ()=>pointerActive=false);
+
+  // ---- Обновление ----
+  function update(dt){
+    if(state!=='playing') return;
+    if(deathTimer>0){ deathTimer-=dt; if(deathTimer<=0){ newLevel(true); } return; }
+
+    // ---- Пакман ----
+    if(frightened>0) frightened=Math.max(0,frightened-dt);
+    if(frightenedFlash>0) frightenedFlash-=dt;
+
+    // управление мышью/тачем: целевое перемещение
+    if(pointerActive){
+      const dx=pointerX-pac.x, dy=pointerY-pac.y;
+      const dist=Math.hypot(dx,dy);
+      if(dist>6){
+        pac.dir={ x:Math.abs(dx)>Math.abs(dy)?Math.sign(dx):0, y:Math.abs(dy)>=Math.abs(dx)?Math.sign(dy):0 };
+      }
+    }
+    // движение с проверкой стен (со скольжением)
+    let nx=pac.x+pac.dir.x*pac.speed*dt;
+    if(!isWall(nx-6,pac.y) && !isWall(nx+6,pac.y)) pac.x=nx;
+    let ny=pac.y+pac.dir.y*pac.speed*dt;
+    if(!isWall(pac.x,ny-6) && !isWall(pac.x,ny+6)) pac.y=ny;
+    // animations mouth
+    pac.mouth += pac.mouthDir*dt*8;
+    if(pac.mouth>0.7||pac.mouth<0) pac.mouthDir*=-1;
+
+    // еда
+    const pc=cellOf(pac.x,pac.y);
+    for(const p of pellets){
+      if(!p.eaten && p.c===pc.c && p.r===pc.r){ p.eaten=true; score+=10; Sfx.eat(); }
+    }
+    for(const p of powerPellets){
+      if(!p.eaten && p.c===pc.c && p.r===pc.r){
+        p.eaten=true; score+=50; Sfx.power(); frightened=Math.max(frightened, 8); frightenedFlash=0.4;
+        addParticles(pac.x,pac.y,INK,16);
+      }
+    }
+    // проверка уровня (все шарики съедены)
+    if(pellets.every(p=>p.eaten) && powerPellets.every(p=>p.eaten)){
+      level++; addParticles(pac.x,pac.y,INK,30); Sfx.level();
+      checkRewards();
+      if(level%5===0) spawnBoss();
+      newLevel(true);
+    }
+
+    // ---- Приз-баннер ----
+    if(prizeBanner){ prizeBanner.t-=dt; if(prizeBanner.t<=0) prizeBanner=null; }
+
+    // ---- Призраки ----
+    for(const g of ghosts){
+      if(g.respawn>0){ g.respawn-=dt; continue; }
+      const cc=cellCenter(g.c,g.r);
+      const dx=cc.x-g.x, dy=cc.y-g.y, d=Math.hypot(dx,dy);
+      const sp=g.speed*(frightened>0?0.6:1)*dt;
+      if(d>1){ g.x+=dx/d*sp; g.y+=dy/d*sp; }
+      if(d<2){
+        g.x=cc.x; g.y=cc.y;
+        // выбор направления
+        const opts=[];
+        const cands=[{x:0,y:-1},{x:0,y:1},{x:-1,y:0},{x:1,y:0}];
+        for(const d2 of cands){
+          const nc=g.c+d2.x, nr=g.r+d2.y;
+          if(isFloorCell(nc,nr)) opts.push(d2);
+        }
+        if(opts.length===0) continue;
+        // не идти назад, если есть выбор
+        let choices=opts.filter(o=>o.x!==-g.dir.x||o.y!==-g.dir.y);
+        if(!choices.length) choices=opts;
+        let pick;
+        if(frightened>0){ pick=choices[(Math.random()*choices.length)|0]; }
+        else {
+          const t=ghostTarget(g);
+          pick=choices.reduce((best,o)=>{
+            const nc=g.c+o.x, nr=g.r+o.y;
+            const d2=Math.abs(nc-t.c)+Math.abs(nr-t.r);
+            return d2<best.d?{o,d:d2}:best;
+          },{o:choices[0],d:1e9});
+          if(Math.random()<0.25) pick=choices[(Math.random()*choices.length)|0];
+          pick=pick.o;
+        }
+        g.dir=pick;
+      }
+      // столкновение с паком
+      const dd=Math.hypot(g.x-pac.x,g.y-pac.y);
+      if(dd<16){
+        if(frightened>0){
+          score+=200; addParticles(g.x,g.y,INK,20); Sfx.powerEat();
+          g.respawn=1.2; g.c=Math.floor(COLS/2); g.r=Math.floor(ROWS*0.7);
+          const cc2=cellCenter(g.c,g.r); g.x=cc2.x; g.y=cc2.y;
+        } else {
+          // потеря жизни
+          lives--; shake=14; deathTimer=1.6; Sfx.die();
+          if(lives<=0){ state='over'; if(score>best){ best=score; localStorage.setItem('otdelK_pac_best',String(best)); } Sfx.over(); }
+        }
+      }
+    }
+
+    // ---- Босс ----
+    if(boss){
+      boss.respawn=(boss.respawn||0)-dt;
+      if(boss.respawn>0) boss.t-=dt;
+      const cc=cellCenter(boss.c,boss.r);
+      const dx=cc.x-boss.x, dy=cc.y-boss.y, d=Math.hypot(dx,dy);
+      const sp=boss.speed*(frightened>0?0.7:1)*dt;
+      if(boss.respawn<=0){
+        if(d>1){ boss.x+=dx/d*sp; boss.y+=dy/d*sp; }
+        if(d<2){
+          boss.x=cc.x; boss.y=cc.y;
+          const opts=[];
+          for(const d2 of [{x:0,y:-1},{x:0,y:1},{x:-1,y:0},{x:1,y:0}]){
+            if(isFloorCell(boss.c+d2.x,boss.r+d2.y)) opts.push(d2);
+          }
+          if(opts.length){
+            const t=ghostTarget(boss);
+            const pick=opts.reduce((best,o)=>{ const nc=boss.c+o.x, nr=boss.r+o.y; const dd=Math.abs(nc-t.c)+Math.abs(nr-t.r); return dd<best.d?{o,d:dd}:best; },{o:opts[0],d:1e9}).o;
+            boss.dir=pick;
+          }
+        }
+      }
+      const dd=Math.hypot(boss.x-pac.x,boss.y-pac.y);
+      if(dd<20){
+        if(frightened>0){
+          boss.hp--; score+=300; addParticles(boss.x,boss.y,INK,24); Sfx.powerEat();
+          if(boss.hp<=0){ boss=null; prizeBanner={ text:'БОСС ПОВЕДЕН! +300', t:2.4 }; Sfx.prize(); }
+          else { boss.respawn=1.0; }
+        } else {
+          lives--; shake=16; deathTimer=1.6; Sfx.die();
+          if(lives<=0){ state='over'; if(score>best){ best=score; localStorage.setItem('otdelK_pac_best',String(best)); } Sfx.over(); }
+        }
+      }
+    }
+    if(bossBanner>0) bossBanner=Math.max(0,bossBanner-dt);
+
+    // частицы
+    for(let i=particles.length-1;i>=0;i--){
+      const p=particles[i]; p.vy+=600*dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.life-=dt;
+      if(p.life<=0) particles.splice(i,1);
+    }
+    if(shake>0) shake=Math.max(0,shake-dt*40);
+  }
+
+  function ghostTarget(g){
+    if(g.isBoss) return pac;
+    // разные цели для разнообразия
+    if(g.id===1){ const pc=cellOf(pac.x,pac.y); return {c:pc.c,r:pc.r}; }
+    if(g.id===2){ const pc=cellOf(pac.x,pac.y); return {c:COLS-1-pc.c, r:pc.r}; }
+    if(g.id===3){ const pc=cellOf(pac.x,pac.y); return {c:pc.c, r:ROWS-1-pc.r}; }
+    return cellOf(pac.x,pac.y);
+  }
+
+  function checkRewards(){
+    for(const r of REWARDS){
+      if(level>=r.lvl && !awarded.has(r.lvl)){
+        awarded.add(r.lvl); prizeBanner={ text:'ПОДАРОК: '+r.name, t:3.2 }; Sfx.prize();
+      }
+    }
+  }
+  function spawnBoss(){
+    const sp=nearestFloor(Math.floor(COLS/2), Math.floor(ROWS*0.3));
+    const cc=cellCenter(sp.c,sp.r);
+    boss={ c:sp.c, r:sp.r, x:cc.x, y:cc.y, dir:{x:0,y:1}, speed:85, hp:3, respawn:0, isBoss:true, t:0 };
+    bossBanner=1.8; Sfx.boss();
+  }
+
+  // ---- Отрисовка: железо ----
+  function drawCase(){
+    roundRect(0,0,W,H,18); ctx.fillStyle=CASE; ctx.fill();
+    ctx.fillStyle='rgba(0,0,0,0.10)'; roundRect(0,H-26,W,26,18); ctx.fill();
+    ctx.fillStyle='rgba(255,255,255,0.12)'; roundRect(8,8,W-16,10,5); ctx.fill();
+  }
+  function drawBrand(){
+    ctx.fillStyle=INK; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='bold 16px "Courier New", monospace'; ctx.fillText('ЭЛЕКТРОНИКА · ОТДЕЛ «К»', W/2, 30);
+    ctx.font='9px monospace'; ctx.fillText('PAC · ИГРА НА ПРИЗЫ', W/2, 48);
+  }
+  function drawButtons(){
+    const y=H-16, pos=[W*0.22,W*0.41,W*0.59,W*0.78], sym=['◀','▶','▲','●'];
+    pos.forEach((x,i)=>{ ctx.fillStyle=INK; ctx.beginPath(); ctx.arc(x,y,15,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle=CASE; ctx.font='14px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(sym[i],x,y); });
+  }
+
+  // ---- Мазе ----
+  function drawMaze(){
+    ctx.fillStyle=INK;
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++){
+      if(grid[r][c]===1) ctx.fillRect(MX+c*CELL+1, MY+r*CELL+1, CELL-2, CELL-2);
+    }
+  }
+  function drawPellets(){
+    ctx.fillStyle=INK;
+    for(const p of pellets){ if(p.eaten) continue; ctx.beginPath(); ctx.arc(MX+p.c*CELL+CELL/2, MY+p.r*CELL+CELL/2, 2.2, 0, Math.PI*2); ctx.fill(); }
+    for(const p of powerPellets){ if(p.eaten) continue; ctx.beginPath(); ctx.arc(MX+p.c*CELL+CELL/2, MY+p.r*CELL+CELL/2, 6, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle=INK; ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(MX+p.c*CELL+CELL/2, MY+p.r*CELL+CELL/2, 8.5, 0, Math.PI*2); ctx.stroke(); }
+  }
+
+  // ---- Пакман ----
+  function drawPac(){
+    const x=pac.x, y=pac.y, r=9, a=pac.mouth*Math.PI/2;
+    ctx.fillStyle=INK;
+    ctx.beginPath();
+    if(pac.dir.x>0){ ctx.arc(x,y,r,a,Math.PI*2-a); }
+    else if(pac.dir.x<0){ ctx.arc(x,y,r,Math.PI+a,Math.PI*2-a); }
+    else if(pac.dir.y>0){ ctx.arc(x,y,r,Math.PI/2+a,Math.PI*2*2-Math.PI/2-a); }
+    else if(pac.dir.y<0){ ctx.arc(x,y,r,-Math.PI/2+a,Math.PI*2*2-(-Math.PI/2)-a); }
+    else { ctx.arc(x,y,r,0,Math.PI*2); }
+    ctx.lineTo(x,y); ctx.closePath(); ctx.fill();
+  }
+
+  // ---- Призрак ----
+  function drawGhost(g){
+    const x=g.x, y=g.y, w=15, h=16;
+    ctx.fillStyle = (frightened>0 && !g.isBoss) ? INK : INK;
+    if(frightened>0 && frightenedFlash>0 && (Math.floor(frightened*8)%2===0)) ctx.globalAlpha=0.5;
+    // тело
+    ctx.beginPath();
+    ctx.arc(x, y-2, w, Math.PI, 0); // верхняя дуга
+    ctx.lineTo(x+w, y+h-4);
+    // зубцы
+    const teeth=4, tw=w*2/teeth;
+    for(let i=0;i<teeth;i++){
+      const tx=x+w - i*tw;
+      ctx.lineTo(tx-tw/2, y+h-4);
+      ctx.lineTo(tx-tw, y+h);
+    }
+    ctx.lineTo(x-w, y+h-4);
+    ctx.closePath(); ctx.fill();
+    // глаза
+    ctx.fillStyle=LCD;
+    ctx.beginPath(); ctx.arc(x-5,y-3,2.4,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+5,y-3,2.4,0,Math.PI*2); ctx.fill();
+    // зрачки к паку
+    const ang=Math.atan2(pac.y-y, pac.x-x);
+    ctx.fillStyle=INK;
+    ctx.beginPath(); ctx.arc(x-5+Math.cos(ang)*1.2, y-3+Math.sin(ang)*1.2, 1.2,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x+5+Math.cos(ang)*1.2, y-3+Math.sin(ang)*1.2, 1.2,0,Math.PI*2); ctx.fill();
+    ctx.globalAlpha=1;
+  }
+  function drawBoss(){
+    const g=boss; if(!g) return;
+    const x=g.x, y=g.y, w=18, h=19;
+    ctx.fillStyle=INK;
+    ctx.beginPath();
+    ctx.arc(x, y-2, w, Math.PI, 0);
+    ctx.lineTo(x+w, y+h-5);
+    const teeth=5, tw=w*2/teeth;
+    for(let i=0;i<teeth;i++){ const tx=x+w-i*tw; ctx.lineTo(tx-tw/2,y+h-5); ctx.lineTo(tx-tw,y+h); }
+    ctx.lineTo(x-w,y+h-5); ctx.closePath(); ctx.fill();
+    ctx.fillStyle=LCD;
+    ctx.font='bold 9px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('Ш', x-5, y-2); ctx.fillText('Е', x+5, y-2);
+    ctx.fillStyle=INK; ctx.fillText('Ф', x, y+7);
+  }
+
+  function drawParticles(){
+    for(const p of particles){ ctx.globalAlpha=Math.max(0,p.life); ctx.fillStyle=p.color; ctx.fillRect(p.x,p.y,p.size,p.size); }
+    ctx.globalAlpha=1;
+  }
+
+  // ---- HUD ----
+  function drawHUD(){
+    ctx.fillStyle=INK; ctx.textAlign='left'; ctx.textBaseline='top'; ctx.font='bold 13px "Courier New", monospace';
+    ctx.fillText('ОЧКИ '+score, 8, 6);
+    ctx.textAlign='center'; ctx.fillText('УР.'+level, LW/2, 6);
+    ctx.textAlign='right'; let s=''; for(let i=0;i<lives;i++) s+='■'; for(let i=lives;i<3;i++) s+='·';
+    ctx.fillText('Ж '+s, LW-8, 6);
+    ctx.textAlign='left'; ctx.font='12px monospace'; ctx.fillText(muted?'🔇':'🔊', 8, 22);
+    if(frightened>0){ ctx.fillStyle=INK; ctx.textAlign='right'; ctx.font='bold 10px monospace'; ctx.fillText('ВОНЬ '+Math.ceil(frightened), LW-8, 22); }
+  }
+  function drawRewardsBar(){
+    const x0=10, w=LW-20, y=28, h=6;
+    ctx.fillStyle='rgba(22,20,10,0.25)'; ctx.fillRect(x0,y,w,h);
+    ctx.fillStyle=INK; ctx.fillRect(x0,y,w*Math.min(1,level/7),h);
+    REWARDS.forEach(r=>{ const tx=x0+(r.lvl/7)*w; ctx.fillStyle=INK; ctx.fillRect(tx-1,y-2,2,h+4);
+      if(awarded.has(r.lvl)){ ctx.beginPath(); ctx.arc(tx,y+h/2,4,0,Math.PI*2); ctx.fill(); } });
+    ctx.fillStyle=INK; ctx.textAlign='center'; ctx.font='8px monospace'; ctx.fillText('ПУТЬ К ПОДАРКУ', LW/2, y+11);
+  }
+  function drawBossBar(){
+    const bw=LW-60, bx=30, by=44;
+    ctx.fillStyle='rgba(22,20,10,0.35)'; ctx.fillRect(bx-2,by-2,bw+4,14);
+    ctx.fillStyle='rgba(22,20,10,0.5)'; ctx.fillRect(bx,by,bw,10);
+    const pct=Math.max(0,boss.hp/3); ctx.fillStyle=INK; ctx.fillRect(bx,by,bw*pct,10);
+    ctx.fillStyle=INK; ctx.font='bold 9px monospace'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('ШЕФ ПРОРАБ — ЕШИ, БЕГИ ОТ ВОНИ!', LW/2, by+5);
+  }
+  function drawBossBanner(){
+    ctx.fillStyle='rgba(22,20,10,0.6)'; ctx.fillRect(0,LH/2-50,LW,100);
+    ctx.fillStyle=LCD; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='bold 30px "Courier New", monospace'; ctx.fillText('БОСС', LW/2, LH/2-14);
+    ctx.font='bold 22px monospace'; ctx.fillText('ПРОРАБ', LW/2, LH/2+16);
+  }
+  function drawPrizeBanner(){
+    const a=Math.min(1,prizeBanner.t/0.6); ctx.globalAlpha=a;
+    const bw=LW-36, bx=18, by=LH/2-34;
+    ctx.fillStyle=INK; ctx.fillRect(bx,by,bw,68);
+    ctx.fillStyle=LCD; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='bold 13px monospace'; ctx.fillText('ПОДАРОК ОТКРЫТ!', LW/2, by+16);
+    ctx.font='bold 10px monospace'; ctx.fillText(prizeBanner.text.replace('ПОДАРОК: ',''), LW/2, by+40);
+    ctx.globalAlpha=1;
+  }
+
+  // ---- Экраны ----
+  function drawStart(){
+    ctx.fillStyle='rgba(22,20,10,0.82)'; ctx.fillRect(0,0,LW,LH);
+    ctx.fillStyle=LCD; ctx.textAlign='center'; ctx.textBaseline='middle';
+    let y=30;
+    if(logoReady){ const lw=170, lh=logoImg.height*(lw/logoImg.width); ctx.drawImage(logoImg,(LW-lw)/2,y,lw,lh); y+=lh+12; }
+    ctx.font='bold 30px "Courier New", monospace'; ctx.fillText('ОТДЕЛ «К»', LW/2, y+8); y+=38;
+    ctx.font='bold 12px monospace'; ctx.fillText('PAC · ЭЛЕКТРОНИКА', LW/2, y); y+=20;
+    ctx.font='11px monospace';
+    ['Съешь все шарики в лабиринте.','Большие шарики — кратковременная ВОНЬ.','В ОВНАХ — поймай призраков и прораба.','БОСС ПРОРАБ каждые 5 ур.'].forEach(r=>{ ctx.fillText(r,LW/2,y); y+=15; });
+    y+=2; ctx.font='bold 11px monospace'; ctx.fillText('— ПРИЗЫ —', LW/2, y); y+=15;
+    ctx.font='10px monospace';
+    REWARDS.forEach(r=>{ ctx.fillText('УР.'+r.lvl+'  '+r.name, LW/2, y); y+=13; });
+    y+=2; ctx.font='8px monospace'; ctx.fillText(BASE_LIST, LW/2, y); y+=14;
+    ctx.font='bold 13px monospace'; ctx.fillText('▶ ТАП / ПРОБЕЛ — СТАРТ', LW/2, LH-26);
+  }
+  function drawOver(){
+    ctx.fillStyle='rgba(22,20,10,0.84)'; ctx.fillRect(0,0,LW,LH);
+    ctx.fillStyle=LCD; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font='bold 28px "Courier New", monospace'; ctx.fillText('СМЕНА ОКОНЧЕНА', LW/2, 76);
+    ctx.font='bold 18px monospace'; ctx.fillText('ОЧКИ: '+score, LW/2, 124); ctx.fillText('РЕКОРД: '+best, LW/2, 152);
+    ctx.font='bold 12px monospace'; ctx.fillText('— ТВОИ ПОДАРКИ —', LW/2, 196);
+    let y=222; ctx.font='10px monospace';
+    REWARDS.forEach(r=>{ const got=awarded.has(r.lvl); ctx.fillStyle=got?LCD:'rgba(217,198,74,0.4)';
+      ctx.fillText((got?'★ ':'✓ ')+'УР.'+r.lvl+' '+r.name, LW/2, y); y+=15; });
+    ctx.fillStyle=LCD; ctx.font='bold 13px monospace'; ctx.fillText('▶ ТАП — ЗАНОВО', LW/2, LH-26);
+  }
+
+  // ---- Главный рендер ----
+  function render(){
+    ctx.clearRect(0,0,W,H);
+    ctx.save();
+    if(shake>0) ctx.translate((Math.random()-0.5)*shake,(Math.random()-0.5)*shake);
+    drawCase(); drawBrand(); drawButtons();
+    ctx.fillStyle=CASE_D; roundRect(BEZEL.x,BEZEL.y,BEZEL.w,BEZEL.h,12); ctx.fill();
+    ctx.fillStyle=LCD; ctx.fillRect(SCREEN.x,SCREEN.y,LW,LH);
+    ctx.save(); ctx.translate(SCREEN.x, SCREEN.y);
+    if(state==='playing' || state==='over'){
+      drawMaze(); drawPellets();
+      for(const g of ghosts) drawGhost(g);
+      if(boss) drawBoss();
+      if(state==='playing' && deathTimer<=0) drawPac();
+      drawParticles();
+      drawHUD(); drawRewardsBar();
+      if(boss) drawBossBar();
+      if(bossBanner>0) drawBossBanner();
+      if(prizeBanner) drawPrizeBanner();
+    }
+    if(state==='start') drawStart();
+    else if(state==='over') drawOver();
+    ctx.restore();
+    ctx.strokeStyle=CASE_D; ctx.lineWidth=4; roundRect(SCREEN.x-2,SCREEN.y-2,LW+4,LH+4,10); ctx.stroke();
+    ctx.restore();
+  }
+
+  function loop(now){
+    const dt=Math.min(0.033,(now-lastTime)/1000||0); lastTime=now;
+    update(dt); render(); requestAnimationFrame(loop);
+  }
+
+  // init
+  grid = buildMaze();
+  newLevel(true);
+  state='start';
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
