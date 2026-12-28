@@ -4,6 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>Отдел «К» — стройка</title>
+<link rel="icon" href="logo.jpeg" />
 <style>
   html, body {
     margin: 0; padding: 0; height: 100%;
@@ -47,6 +48,21 @@
   canvas.width = W * dpr;
   canvas.height = H * dpr;
   ctx.scale(dpr, dpr);
+
+  // Логотип (IMG_2678)
+  const logoImg = new Image();
+  logoImg.src = 'logo.jpeg';
+  let logoReady = false;
+  logoImg.onload = () => { logoReady = true; };
+  logoImg.onerror = () => { logoReady = false; };
+  function drawLogo(cx, top, maxW, maxH) {
+    if (!logoReady) return false;
+    const ar = logoImg.width / logoImg.height;
+    let w = maxW, h = maxW / ar;
+    if (h > maxH) { h = maxH; w = maxH * ar; }
+    ctx.drawImage(logoImg, cx - w/2, top, w, h);
+    return true;
+  }
 
   // --- Игровые константы ---
   const GROUND_Y = H - 60;
@@ -508,8 +524,25 @@
     ctx.restore();
 
     if (state === 'start') {
-      drawCenterText('Отдел «К»',
-        'Строитель в каске ловит\nинструменты и материалы\nв корзину.\n\n🇺🇿 и 🇹🇯 на лесах\nсбрасывают добычу.\n\nЛови всё, кроме 💸!\nБосс каждые 5 уровней 👷‍♂️\n\nНажми / тапни, чтобы начать');
+      ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
+      let y = 80;
+      if (drawLogo(W/2, y, 230, 210)) y += 215;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffd400'; ctx.font = 'bold 44px sans-serif';
+      ctx.fillText('Отдел «К»', W/2, y + 20);
+      ctx.fillStyle = '#fff'; ctx.font = '17px sans-serif';
+      const lines = [
+        'Строитель в каске ловит',
+        'инструменты и материалы в корзину.',
+        '',
+        '🇺🇿 и 🇹🇯 на лесах сбрасывают добычу.',
+        '',
+        'Лови всё, кроме 💸!',
+        'Босс каждые 5 уровней 👷‍♂️',
+        '',
+        'Нажми / тапни, чтобы начать'
+      ];
+      lines.forEach((l, i) => ctx.fillText(l, W/2, y + 60 + i * 24));
     } else if (state === 'over') {
       drawCenterText('Смена окончена',
         'Очки: ' + score + '\nРекорд: ' + best + '\n\nНажми / тапни,\nчтобы начать заново');
